@@ -12,6 +12,8 @@ from space_weather_analysis.timeseries.documents import frame_to_documents
 from space_weather_analysis.timeseries.models import Granularity
 from space_weather_analysis.timeseries.repository import MongoTimeSeriesRepository
 
+PROJECT_CONFIG = pathlib.Path(__file__).parents[3] / "config"
+
 FEEDS = """
 [[feed]]
 name = "live"
@@ -49,17 +51,23 @@ class _FixedDatetime(datetime):
 
 
 @pytest.fixture
-def export_arguments(db: Database, mongo_settings: MongoSettings, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Stores a synthetic dataset, writes a feed file, a one-page dashboard and a web frontend, and returns the export arguments."""
-    repository = MongoTimeSeriesRepository(db)
-    repository.ensure_collection("synthetic_flux", Granularity.MINUTES)
-    frame = pd.DataFrame({"flux": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, freq="min", tz="UTC"))
-    repository.insert("synthetic_flux", frame_to_documents(frame, "LOCAL/SYNTHETIC"))
+def mongo_environment(db: Database, mongo_settings: MongoSettings, monkeypatch: pytest.MonkeyPatch) -> Database:
+    """Points the MONGO_* settings the export reads at the empty test database and returns it."""
     monkeypatch.setenv("MONGO_USER", mongo_settings.user)
     monkeypatch.setenv("MONGO_PASS", mongo_settings.password.get_secret_value())
     monkeypatch.setenv("MONGO_HOST", mongo_settings.host)
     monkeypatch.setenv("MONGO_PORT", str(mongo_settings.port))
     monkeypatch.setenv("MONGO_DB_NAME", mongo_settings.db_name)
+    return db
+
+
+@pytest.fixture
+def export_arguments(mongo_environment: Database, tmp_path: pathlib.Path) -> list[str]:
+    """Stores a synthetic dataset, writes a feed file, a one-page dashboard and a web frontend, and returns the export arguments."""
+    repository = MongoTimeSeriesRepository(mongo_environment)
+    repository.ensure_collection("synthetic_flux", Granularity.MINUTES)
+    frame = pd.DataFrame({"flux": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, freq="min", tz="UTC"))
+    repository.insert("synthetic_flux", frame_to_documents(frame, "LOCAL/SYNTHETIC"))
     feeds_file = tmp_path / "feeds.toml"
     feeds_file.write_text(FEEDS, encoding="utf-8")
     dashboard_dir = tmp_path / "dashboard"
@@ -103,3 +111,27 @@ def test_second_export_without_changes_leaves_the_panel_documents_untouched(
     main(export_arguments)
 
     assert {path.name: path.stat().st_mtime_ns for path in panels_dir.iterdir()} == first_times
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("mongo_environment")
+def test_the_project_dashboard_builds_every_panel_on_a_fresh_database(tmp_path: pathlib.Path) -> None:
+    """Right after the first start, before any data is loaded, every panel of the project's dashboard is built without failure."""
+    output = tmp_path / "site"
+
+    main(
+        [
+            "--output",
+            str(output),
+            "--feeds-file",
+            str(PROJECT_CONFIG / "feeds.toml"),
+            "--dashboard-dir",
+            str(PROJECT_CONFIG / "dashboard"),
+            "--media",
+            str(tmp_path / "media"),
+        ]
+    )
+
+    documents = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in (output / "data" / "panels").iterdir()}
+    assert documents
+    assert [name for name, document in sorted(documents.items()) if "error" in document] == []
