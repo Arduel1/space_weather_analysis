@@ -64,6 +64,7 @@ class Job(BaseModel):
         parameters: What the job ingests.
         source_type: The source type of the pipeline to run; None lets the job runner resolve it from the master catalog.
         feed: The name of the configured feed that queued the job; None for a job requested in the frontend.
+        split_from: The ID of the job whose datasets of another source type this job took over; None for a job created as such.
         created_at: When the job was created.
         started_at: When the job runner claimed the job.
         updated_at: When the progress was last reported.
@@ -73,6 +74,7 @@ class Job(BaseModel):
         error: The error description of a failed job.
         missing_chunks: The time ranges a completed job could not ingest.
         retry_at: The earliest time a job put back into the queue is claimed again; None if it may run at once.
+        expires_at: When MongoDB deletes the ended job before the general retention; None for the general retention.
     """
 
     id: str
@@ -80,6 +82,7 @@ class Job(BaseModel):
     parameters: JobParameters = Field(default_factory=JobParameters)
     source_type: SourceType | None = None
     feed: str | None = None
+    split_from: str | None = None
     created_at: UtcDatetime
     started_at: UtcDatetime | None = None
     updated_at: UtcDatetime | None = None
@@ -89,6 +92,7 @@ class Job(BaseModel):
     error: str | None = None
     missing_chunks: list[ChunkGap] = Field(default_factory=list)
     retry_at: UtcDatetime | None = None
+    expires_at: UtcDatetime | None = None
 
     def to_document(self) -> dict[str, Any]:
         """Converts the job into its MongoDB document.

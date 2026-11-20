@@ -213,7 +213,9 @@ class JobRunner:
     def dispatch_next_job(self) -> bool:
         """Claims the oldest pending job without source type and hands its datasets to the lanes of their source types.
 
-        The job keeps the datasets of the first source type, and a new job is created for each further source type.
+        The job keeps the datasets of the first source type, and a new job is created for each further source type. The
+        new jobs are created before the job is put back, and only once per source type, so a crash in between neither
+        loses datasets nor creates their jobs twice when the job is dispatched again.
 
         Returns:
             True if a job was pending.
@@ -236,7 +238,9 @@ class JobRunner:
 
         (first_type, first_datasets), *further_groups = groups.items()
         for source_type, datasets in further_groups:
-            new_job_id = self.job_repository.create(datasets, job.parameters.start_time, job.parameters.end_time, source_type, job.feed)
+            new_job_id = self.job_repository.create(
+                datasets, job.parameters.start_time, job.parameters.end_time, source_type, job.feed, split_from=job.id
+            )
             logger.debug("Job %s: datasets %s of source type %s moved to job %s", job.id, datasets, source_type, new_job_id)
         self.job_repository.assign_source_type(job.id, first_type, first_datasets)
         logger.debug("Job %s assigned to source type %s: %s", job.id, first_type, first_datasets)
@@ -342,16 +346,16 @@ class JobRunner:
         self.job_repository.requeue(job.id, now + CATALOG_RETRY_DELAY, str(error))
 
     def _execute_pipeline(
-        self, source_type: SourceType, datasets: list[str], start_time: datetime | None, end_time: datetime | None, job_id: str | None
+        self, source_type: SourceType, datasets: list[str], start_time: datetime | None, end_time: datetime | None, job_id: str
     ) -> IngestionReport:
-        """Runs the pipeline of a source type and reports its progress.
+        """Runs the pipeline of a source type and stores the progress of its job.
 
         Args:
             source_type: The source type selecting the pipeline.
             datasets: The dataset IDs to ingest.
             start_time: The start of the time range.
             end_time: The end of the time range.
-            job_id: The ID of the job whose progress is stored; None to log the progress.
+            job_id: The ID of the job whose progress is stored.
 
         Returns:
             The report of the pipeline run.
@@ -359,10 +363,7 @@ class JobRunner:
         pipeline = self.pipeline_for(source_type)
 
         def progress_callback(progress: float, message: str) -> None:
-            """Stores the progress of a job or logs that of a manual run."""
-            if job_id is None:
-                logger.debug("Manual job progress: %.1f%% - %s", progress * 100, message)
-                return
+            """Stores the progress of the job; a failed write is logged, as the run itself goes on."""
             try:
                 self.job_repository.update_progress(job_id, progress, message)
             except PyMongoError as error:

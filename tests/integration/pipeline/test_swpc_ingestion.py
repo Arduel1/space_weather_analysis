@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -156,6 +157,21 @@ def test_swpc_kp_time_without_zone_is_stored_as_utc(
 
     assert [timestamp for timestamp, _ in stored_timestamps_and_metadata(KP_DATASET)] == [FIRST_MINUTE, FIRST_MINUTE + MINUTE]
     assert stored_data(KP_DATASET, FIRST_MINUTE) == {"estimated_kp": 2.33, "kp_index": 2}
+
+
+@pytest.mark.integration
+def test_swpc_file_cut_during_its_write_is_downloaded_again(
+    db: Database, httpserver: HTTPServer, monkeypatch: pytest.MonkeyPatch, stored_data: StoredData
+) -> None:
+    """A file that SWPC was still writing arrives as cut JSON; the second download gets the complete file and its rows are stored."""
+    monkeypatch.setattr("space_weather_analysis.clients.swpc.sleep", lambda seconds: None)
+    complete = [_kp_row(FIRST_MINUTE, 2.33, 2, "2P")]
+    httpserver.expect_ordered_request(KP_PATH).respond_with_data(json.dumps(complete)[:20], content_type="application/json")
+    httpserver.expect_ordered_request(KP_PATH).respond_with_json(complete)
+
+    report = _ingest(db, httpserver, [KP_DATASET])
+
+    assert (report.gaps, stored_data(KP_DATASET, FIRST_MINUTE)) == ([], {"estimated_kp": 2.33, "kp_index": 2})
 
 
 def _wind_row(time: datetime, source: str, active: bool, speed: float, density: float | None) -> dict[str, Any]:

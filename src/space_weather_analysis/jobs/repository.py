@@ -6,7 +6,7 @@ from typing import Any
 
 from bson.objectid import ObjectId
 from pydantic import ValidationError
-from pymongo import ASCENDING, ReturnDocument
+from pymongo import ASCENDING, DESCENDING, ReturnDocument
 from pymongo.database import Database
 
 from space_weather_analysis.catalog.models import SourceType
@@ -29,6 +29,7 @@ class JobRepository(ABC):
         end_time: datetime | None,
         source_type: SourceType | None = None,
         feed: str | None = None,
+        split_from: str | None = None,
     ) -> str:
         """Creates a pending job.
 
@@ -38,9 +39,11 @@ class JobRepository(ABC):
             end_time: The end of the requested time range; None lets the pipeline choose.
             source_type: The source type of the pipeline to run; None lets the job runner resolve it.
             feed: The name of the configured feed that queues the job; None for a job requested in the frontend.
+            split_from: The job whose datasets of the source type this job takes over; a second call for the same job and
+                source type creates no further job.
 
         Returns:
-            The ID of the new job.
+            The ID of the new job, or of the job split from the same job for the same source type before.
         """
 
     @abstractmethod
@@ -158,6 +161,9 @@ class MongoJobRepository(JobRepository):
     COLLECTION = "jobs"
     # Time an ended job is kept, so recent outcomes stay visible while periodic feed jobs do not pile up
     ENDED_JOB_RETENTION = timedelta(days=30)
+    # Time a feed job that ended without failure or gap is kept: the feeds panel and the hourly log count only the runs of
+    # the last day, and a feed queues a job every minute
+    CLEAN_FEED_JOB_RETENTION = timedelta(days=2)
 
     def __init__(self, db: Database) -> None:
         """Initializes the repository; the indexes are created before the first claim.
@@ -169,12 +175,16 @@ class MongoJobRepository(JobRepository):
         self._index_ensured = False
 
     def _ensure_index(self) -> None:
-        """Creates the index for finding the oldest pending job and the one that expires ended jobs, once per instance."""
+        """Creates the indexes for claiming jobs, for the jobs of a feed and for deleting ended jobs, once per instance."""
         if self._index_ensured:
             return
         self.collection.create_index([("status", ASCENDING), ("_id", ASCENDING)])
+        # The newest jobs of each feed, for the feed summaries and the check for an open feed job
+        self.collection.create_index([("feed", ASCENDING), ("_id", DESCENDING)])
         # MongoDB deletes a job once its end lies ENDED_JOB_RETENTION back; jobs that have not ended lack the field
         self.collection.create_index("completed_at", expireAfterSeconds=int(self.ENDED_JOB_RETENTION.total_seconds()))
+        # MongoDB deletes a job once its expiry time has passed; only clean feed jobs have the field
+        self.collection.create_index("expires_at", expireAfterSeconds=0)
         self._index_ensured = True
 
     def create(
@@ -184,6 +194,7 @@ class MongoJobRepository(JobRepository):
         end_time: datetime | None,
         source_type: SourceType | None = None,
         feed: str | None = None,
+        split_from: str | None = None,
     ) -> str:
         """Creates a pending job.
 
@@ -193,9 +204,11 @@ class MongoJobRepository(JobRepository):
             end_time: The end of the requested time range; None lets the pipeline choose.
             source_type: The source type of the pipeline to run; None lets the job runner resolve it.
             feed: The name of the configured feed that queues the job; None for a job requested in the frontend.
+            split_from: The job whose datasets of the source type this job takes over; a second call for the same job and
+                source type creates no further job.
 
         Returns:
-            The ID of the new job.
+            The ID of the new job, or of the job split from the same job for the same source type before.
         """
         job = Job(
             id=str(ObjectId()),
@@ -203,12 +216,21 @@ class MongoJobRepository(JobRepository):
             parameters=JobParameters(datasets=datasets, start_time=start_time, end_time=end_time),
             source_type=source_type,
             feed=feed,
+            split_from=split_from,
             created_at=datetime.now(UTC),
             progress=0.0,
             message="Job created",
         )
-        self.collection.insert_one(job.to_document())
-        return job.id
+        if split_from is None:
+            self.collection.insert_one(job.to_document())
+            return job.id
+        # Inserted only if the split did not happen before, so a split repeated after a crash creates no second job
+        split = {"split_from": split_from, "source_type": source_type}
+        result = self.collection.update_one(split, {"$setOnInsert": job.to_document()}, upsert=True)
+        if result.upserted_id is not None:
+            return job.id
+        existing = self.collection.find_one(split, {"_id": 1})
+        return str(existing["_id"]) if existing else job.id
 
     def has_open_job(self, feed: str) -> bool:
         """Tells whether a job of a feed is still pending or running.
@@ -403,7 +425,7 @@ class MongoJobRepository(JobRepository):
         self.collection.update_one({"_id": ObjectId(job_id)}, {"$set": update})
 
     def finish(self, job_id: str, status: FinalJobStatus, error: str | None = None, missing_chunks: Sequence[ChunkGap] = ()) -> None:
-        """Ends a job and records when it ended.
+        """Ends a job and records when it ended; a feed job that completed without gaps expires after CLEAN_FEED_JOB_RETENTION.
 
         Args:
             job_id: The job ID.
@@ -414,7 +436,8 @@ class MongoJobRepository(JobRepository):
         Raises:
             bson.errors.InvalidId: If the job ID is malformed.
         """
-        update: dict[str, Any] = {"status": status, "completed_at": datetime.now(UTC)}
+        completed_at = datetime.now(UTC)
+        update: dict[str, Any] = {"status": status, "completed_at": completed_at}
         if status == JobStatus.COMPLETED:
             update["progress"] = 1.0
         if error:
@@ -422,3 +445,6 @@ class MongoJobRepository(JobRepository):
         if missing_chunks:
             update["missing_chunks"] = [gap.model_dump() for gap in missing_chunks]
         self.collection.update_one({"_id": ObjectId(job_id)}, {"$set": update})
+        if status == JobStatus.COMPLETED and not missing_chunks:
+            expiry = {"$set": {"expires_at": completed_at + self.CLEAN_FEED_JOB_RETENTION}}
+            self.collection.update_one({"_id": ObjectId(job_id), "feed": {"$type": "string"}}, expiry)

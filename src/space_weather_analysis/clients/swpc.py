@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from time import sleep
 from typing import Any
 
 import pandas as pd
@@ -16,6 +17,10 @@ from space_weather_analysis.util.error_handling import DataProcessingError
 from space_weather_analysis.util.time_utils import ensure_aware
 
 logger = logging.getLogger(__name__)
+
+# Wait before the one repetition of a download that was no complete JSON: SWPC overwrites its files in place, so a
+# request during the write gets a cut file, while a request a moment later gets the complete one
+TRUNCATED_FILE_RETRY_SECONDS = 2.0
 
 # Time a file may fall short of the requested start and still be chosen: a job starts its lookback when it is queued,
 # so the start of a range as long as a file lies a moment before what the file still holds when it is fetched
@@ -95,7 +100,7 @@ class SwpcClient(DataClient[pd.DataFrame]):
         url = self.base_url + _covering_file(product, start, self.clock())
         logger.debug("Fetching %s from SWPC: %s", dataset_id, url)
 
-        content: Any = download_json(self.session, url, self.TIMEOUT, f"SWPC file of {dataset_id}")
+        content = self._download_complete_json(url, dataset_id)
         if not isinstance(content, list):
             raise DataProcessingError(f"SWPC file {url} is no list of rows.")
         try:
@@ -107,6 +112,29 @@ class SwpcClient(DataClient[pd.DataFrame]):
         if in_range.empty:
             return FetchResult(None, url)
         return FetchResult(in_range, url)
+
+    def _download_complete_json(self, url: str, dataset_id: str) -> Any:
+        """Downloads a file and parses its JSON, once more after TRUNCATED_FILE_RETRY_SECONDS if it was cut during a write.
+
+        Args:
+            url: The location of the file.
+            dataset_id: The dataset ID, named in the error messages.
+
+        Returns:
+            The parsed JSON content.
+
+        Raises:
+            SourceUnreachableError: If SWPC sent no answer.
+            DataRetrievalError: If the download failed.
+            DataProcessingError: If the file is no JSON in the second download either.
+        """
+        what = f"SWPC file of {dataset_id}"
+        try:
+            return download_json(self.session, url, self.TIMEOUT, what)
+        except DataProcessingError as error:
+            logger.debug("%s; downloading it again in %s s", error, TRUNCATED_FILE_RETRY_SECONDS)
+        sleep(TRUNCATED_FILE_RETRY_SECONDS)
+        return download_json(self.session, url, self.TIMEOUT, what)
 
 
 def _covering_file(product: SwpcProduct, start: datetime, now: datetime) -> str:

@@ -215,6 +215,30 @@ def test_job_with_datasets_of_two_source_types_is_split_into_one_job_per_lane(db
 
 
 @pytest.mark.integration
+def test_split_repeated_after_a_crash_creates_no_second_job(db: Database, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash after the new job is created but before the split job is put back leaves one job per lane after the restart."""
+    catalog = MongoCatalogRepository(db)
+    catalog.save({"dataset_id": INDEX, "sources": [{"type": SourceType.GFZ_POTSDAM, "source_id": "GFZ", "time_range": CATALOG_RANGE}]})
+    catalog.save({"dataset_id": "cme_catalog", "sources": [{"type": SourceType.LOCAL, "source_id": "cme_catalog", "time_range": CATALOG_RANGE}]})
+    repository = MongoJobRepository(db)
+    repository.create([INDEX, "cme_catalog"], DAY_ONE, DAY_TWO)
+    crashing = JobRunner(db, tmp_path)
+
+    def crash(*arguments: object) -> None:
+        raise RuntimeError("process ended")
+
+    monkeypatch.setattr(crashing.job_repository, "assign_source_type", crash)
+    with pytest.raises(RuntimeError):
+        crashing.dispatch_next_job()
+    monkeypatch.undo()
+    repository.requeue_running()
+
+    JobRunner(db, tmp_path).dispatch_next_job()
+
+    assert sorted(document["parameters"]["datasets"][0] for document in db["jobs"].find()) == ["Kp", "cme_catalog"]
+
+
+@pytest.mark.integration
 def test_run_until_idle_runs_every_due_job_and_returns(db: Database, tmp_path: pathlib.Path, gfz_server: FakeGfzServer) -> None:
     """Without catalog wait the runner completes the job of a named source type, fails the job of an uncatalogued dataset at once, and returns."""
     repository = MongoJobRepository(db)

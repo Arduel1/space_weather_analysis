@@ -150,6 +150,24 @@ def test_completed_job_keeps_its_missing_chunks(db: Database) -> None:
     assert (job.status, job.progress, job.error, job.missing_chunks) == (JobStatus.COMPLETED, 1.0, None, [gap])
 
 
+@pytest.mark.integration
+def test_only_a_clean_feed_job_expires_early(db: Database) -> None:
+    """A feed job that completed without gaps expires two days after its end; a feed job with gaps and a frontend job keep the general retention."""
+    repository = MongoJobRepository(db)
+    clean_feed_id = repository.create(["synthetic/one"], START, END, feed="live")
+    gapped_feed_id = repository.create(["synthetic/one"], START, END, feed="live")
+    frontend_id = repository.create(["synthetic/one"], START, END)
+    gap = ChunkGap(dataset_id="synthetic/one", start=START, stop=END, reason="DataRetrievalError: Server unreachable")
+
+    repository.finish(clean_feed_id, JobStatus.COMPLETED)
+    repository.finish(gapped_feed_id, JobStatus.COMPLETED, missing_chunks=[gap])
+    repository.finish(frontend_id, JobStatus.COMPLETED)
+
+    jobs = [repository.get(job_id) for job_id in (clean_feed_id, gapped_feed_id, frontend_id)]
+    expiry_after_end = [job.expires_at - job.completed_at if job and job.expires_at and job.completed_at else None for job in jobs]
+    assert expiry_after_end == [MongoJobRepository.CLEAN_FEED_JOB_RETENTION, None, None]
+
+
 @pytest.mark.parametrize("job_id", ["not-an-object-id", "0123456789abcdef01234567"], ids=["malformed", "unknown"])
 @pytest.mark.integration
 def test_get_returns_none_for_missing_job(db: Database, job_id: str) -> None:
