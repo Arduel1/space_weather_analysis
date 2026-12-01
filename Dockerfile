@@ -1,5 +1,5 @@
 # Third-party files of the web frontend, installed from the npm lockfile and copied into web/vendor
-FROM node:26.12.1-alpine AS vendor
+FROM node:26.13.1-alpine AS vendor
 
 WORKDIR /web
 
@@ -12,7 +12,7 @@ COPY web/build-vendor.sh ./
 RUN sh build-vendor.sh
 
 # Node of the QA image; its binary needs the glibc of a Debian image, which the Alpine image above lacks
-FROM node:26.12.1-slim AS node
+FROM node:26.13.0-slim AS node
 
 # Python with uv, the base of the QA image and of the service image
 FROM python:3.14-slim AS python
