@@ -396,11 +396,10 @@ uv run mypy                      # src and tests, as configured in pyproject.tom
 uv run sh scripts/gate.sh        # every check: ruff, mypy, all tests, pip-audit, deptry, node --check of web/js
 ```
 
-The gate also runs in a container with every development tool, which needs neither uv nor Node on the host. The project is mounted read-only, and the Docker socket lets the integration tests start their MongoDB:
+The gate also runs in a container with every development tool, which needs neither uv nor Node on the host:
 
 ```bash
-docker build --target qa -t space-weather-qa .
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v /var/run/docker.sock:/var/run/docker.sock --group-add "$(stat -c %g /var/run/docker.sock)" -v "$PWD":/work:ro space-weather-qa sh scripts/gate.sh
+docker compose run --rm qa       # add --build after a change of the dependencies or the Dockerfile
 ```
 
 To serve `web/` outside Docker, install its libraries into `web/vendor/` first:

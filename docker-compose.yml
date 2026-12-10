@@ -176,6 +176,24 @@ services:
     networks:
       - space-weather-net
 
+  # Gate with every development tool, started only by `docker compose run --rm qa`
+  qa:
+    build:
+      context: .
+      target: qa
+    image: space-weather-qa
+    profiles: [qa]
+    volumes:
+      - .:/work:ro
+      # The integration tests start a throwaway MongoDB through the Docker of the host
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The tests reach the published port of that MongoDB under the host address
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      - TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal
+    command: ["sh", "scripts/gate.sh"]
+
 volumes:
   mongo-data:
 
