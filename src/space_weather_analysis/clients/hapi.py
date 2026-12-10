@@ -140,9 +140,13 @@ class HapiClient(DataClient[HapiData]):
             The data and /info response, or a result without data if the source has none for the range.
 
         Raises:
+            SourceUnreachableError: If the server sent no answer.
             DataRetrievalError: If the request failed transiently in every try.
         """
-        retried_request = retry_interaction(exceptions=(DataRetrievalError,), backoff_factor=self.retry_backoff_factor)(self._request_source)
+        # hapiclient repeats a request without answer itself, so a server that stays unreachable is not asked again here
+        retried_request = retry_interaction(
+            exceptions=(DataRetrievalError,), raise_at_once=(SourceUnreachableError,), backoff_factor=self.retry_backoff_factor
+        )(self._request_source)
         return retried_request(dataset_id, entry, start, stop)
 
     def _request_source(self, dataset_id: str, entry: CatalogEntryDict, start: datetime, stop: datetime) -> FetchResult[HapiData]:

@@ -3,6 +3,7 @@ import pathlib
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -135,15 +136,27 @@ class JobRunner:
             raise LaneBlockedError(f"The lanes {blocked_lanes} are still inside jobs without progress for {self.stale_job_limit}.")
 
     def run_until_idle(self) -> None:
-        """Runs the due jobs one after the other, handing out jobs without source type first, until no job is due.
+        """Hands out the jobs without source type, then runs the due jobs of every lane in parallel until no job is due.
+
+        As in the daemon, each lane runs its jobs one after the other, so a provider that does not answer holds up only
+        its own lane. A job a lane puts back into the queue with a retry time is left for a later run.
 
         Raises:
             pymongo.errors.PyMongoError: If a job cannot be claimed or its end cannot be stored.
         """
         logger.info("Job runner started for the queued jobs.")
-        took_job = True
-        while took_job:
-            took_job = self.dispatch_next_job() or any(self.process_next_job(source_type) for source_type in SourceType)
+        while self.dispatch_next_job():
+            pass
+
+        def run_lane(source_type: SourceType) -> None:
+            """Runs the due jobs of one lane until none is left."""
+            while self.process_next_job(source_type):
+                pass
+
+        with ThreadPoolExecutor(max_workers=len(SourceType), thread_name_prefix="lane") as lanes:
+            # result() raises the error a lane ended with in this thread
+            for lane in [lanes.submit(run_lane, source_type) for source_type in SourceType]:
+                lane.result()
         self.log_feed_summaries("in this run")
         logger.info("Job runner finished: no job is due.")
 

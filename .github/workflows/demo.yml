@@ -100,7 +100,11 @@ jobs:
             echo "No stored database, every feed loads its whole range."
           fi
 
+      # A provider that does not answer must not cost the whole run: after the limit the site is built and deployed with
+      # what is loaded, and the next run requeues the jobs left running
       - name: Load every feed once
+        timeout-minutes: 12
+        continue-on-error: true
         env:
           PYTHONPATH: src
           PIPELINE_RUN_ONCE: "true"
