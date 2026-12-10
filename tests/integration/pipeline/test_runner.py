@@ -269,6 +269,42 @@ class BlockingPipeline:
         return IngestionReport()
 
 
+class AnsweringPipeline:
+    """Pipeline whose run ends at once, like a provider that answers."""
+
+    def __init__(self) -> None:
+        """Starts without a finished run."""
+        self.finished = threading.Event()
+
+    def run(
+        self, datasets: list[str], start_time: datetime | None, end_time: datetime | None, progress_callback: ProgressCallback | None = None
+    ) -> IngestionReport:
+        """Signals that a run finished."""
+        self.finished.set()
+        return IngestionReport()
+
+
+@pytest.mark.integration
+def test_run_until_idle_finishes_the_jobs_of_other_lanes_while_one_lane_hangs(db: Database, tmp_path: pathlib.Path) -> None:
+    """A provider that does not answer holds up only its own lane: the job of a later lane ends while it still waits."""
+    repository = MongoJobRepository(db)
+    hanging = BlockingPipeline()
+    answering = AnsweringPipeline()
+    repository.create([INDEX], DAY_ONE, DAY_TWO, source_type=SourceType.HAPI)
+    answered_id = repository.create(["cme_catalog"], DAY_ONE, DAY_TWO, source_type=SourceType.LOCAL)
+    runner = JobRunner(db, tmp_path, pipeline_for=lambda source_type: hanging if source_type == SourceType.HAPI else answering)
+    run = threading.Thread(target=runner.run_until_idle)
+    run.start()
+    assert hanging.entered.wait(timeout=10)
+
+    finished_while_hanging = answering.finished.wait(timeout=10)
+    hanging.released.set()
+    run.join()
+
+    answered = repository.get(answered_id)
+    assert (finished_while_hanging, answered.status if answered else None) == (True, JobStatus.COMPLETED)
+
+
 @pytest.mark.integration
 def test_stale_job_fails_and_only_a_lane_still_inside_it_stops_the_runner(db: Database, tmp_path: pathlib.Path) -> None:
     """A stale job outside any lane just ends FAILED; a stale job its lane is still running also raises LaneBlockedError."""

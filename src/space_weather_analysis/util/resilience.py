@@ -14,7 +14,13 @@ F = TypeVar("F", bound=Callable[..., Any])
 RETRY_AFTER_STATUSES = frozenset({429, 503})
 
 
-def retry_interaction(*, exceptions: tuple[type[BaseException], ...], max_retries: int = 3, backoff_factor: float = 1.0) -> Callable[[F], F]:
+def retry_interaction(
+    *,
+    exceptions: tuple[type[BaseException], ...],
+    raise_at_once: tuple[type[BaseException], ...] = (),
+    max_retries: int = 3,
+    backoff_factor: float = 1.0,
+) -> Callable[[F], F]:
     """Builds a decorator that calls a function again when it raises one of the given exceptions.
 
     Only the named exceptions are retried, so programming errors fail at once. Each retry waits
@@ -22,6 +28,7 @@ def retry_interaction(*, exceptions: tuple[type[BaseException], ...], max_retrie
 
     Args:
         exceptions: The exception types that mark a failure a repeated call may not have.
+        raise_at_once: Exception types raised without a retry, also when they are subtypes of exceptions.
         max_retries: The number of calls in total, at least 1.
         backoff_factor: The wait before the first retry in seconds, doubled for every further retry.
 
@@ -40,6 +47,8 @@ def retry_interaction(*, exceptions: tuple[type[BaseException], ...], max_retrie
             for attempt in range(1, max_retries):
                 try:
                     return func(*args, **kwargs)
+                except raise_at_once:
+                    raise
                 except exceptions as error:
                     sleep_seconds = backoff_factor * (2 ** (attempt - 1))
                     logger.warning("Attempt %d/%d of %s failed: %s; retrying in %.2f s", attempt, max_retries, func.__name__, error, sleep_seconds)
