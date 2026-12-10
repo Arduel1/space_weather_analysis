@@ -11,6 +11,9 @@ updates:
       cronjob: "0 6 1,15 * *"
     cooldown:
       default-days: 14
+    # The packages that only uv.lock lists, as dependencies of the declared ones, are updated as well
+    allow:
+      - dependency-type: all
     groups:
       python:
         patterns: ["*"]
