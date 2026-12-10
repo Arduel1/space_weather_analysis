@@ -40,13 +40,17 @@ copy_file() {
     cp "$1" "$2"
 }
 
-# Downloads a URL to a file with curl or, where curl is missing (Alpine images), with wget.
+# Downloads a URL to a file with the fetch of Node; a status other than 2xx fails the download.
 download() {
-    if command -v curl >/dev/null 2>&1; then
-        curl --fail --silent --show-error --location --output "$2" "$1"
-    else
-        wget -q -O "$2" "$1"
-    fi
+    # The ${...} in single quotes belongs to the JavaScript template literal, not to the shell
+    # shellcheck disable=SC2016
+    node -e '
+        const [url, file] = process.argv.slice(1);
+        fetch(url)
+            .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(`HTTP ${response.status}`))))
+            .then((body) => require("fs").writeFileSync(file, Buffer.from(body)))
+            .catch((error) => { console.error(error.message); process.exit(1); });
+    ' "$1" "$2"
 }
 
 [ -d "$MODULES_DIR" ] || fail "missing $MODULES_DIR, run \`npm ci --ignore-scripts\` in $WEB_DIR first"

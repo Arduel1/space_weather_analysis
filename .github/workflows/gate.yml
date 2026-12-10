@@ -20,9 +20,17 @@ jobs:
           version: "0.13.5"
           enable-cache: true
 
+      # The Node version of the Dockerfile, which Dependabot keeps current, so that the workflow uses the same Node
+      - name: Read the Node version of the Dockerfile
+        id: node
+        run: |
+          version=$(sed -n 's/^FROM node:\([0-9.]*\)-slim AS node$/\1/p' Dockerfile)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v7
         with:
-          node-version: "26.12.1"
+          node-version: ${{ steps.node.outputs.version }}
 
       - name: Install the locked dependencies with every group
         run: uv sync --locked --all-groups

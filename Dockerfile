@@ -1,5 +1,10 @@
+# Node of the project: it builds the third-party files of the web frontend and checks the frontend modules in the QA
+# image, and the workflows read their Node version from this line. Debian-based, as the QA image copies its binary into
+# the Debian-based Python image.
+FROM node:26.12.1-slim AS node
+
 # Third-party files of the web frontend, installed from the npm lockfile and copied into web/vendor
-FROM node:26.12.1-alpine AS vendor
+FROM node AS vendor
 
 WORKDIR /web
 
@@ -10,9 +15,6 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY web/build-vendor.sh ./
 RUN sh build-vendor.sh
-
-# Node of the QA image; its binary needs the glibc of a Debian image, which the Alpine image above lacks
-FROM node:26.12.1-slim AS node
 
 # Python with uv, the base of the QA image and of the service image
 FROM python:3.14-slim AS python

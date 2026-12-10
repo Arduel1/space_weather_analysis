@@ -62,9 +62,17 @@ jobs:
       - name: Install the locked runtime dependencies
         run: uv sync --locked --no-dev
 
+      # The Node version of the Dockerfile, which Dependabot keeps current, so that the workflow uses the same Node
+      - name: Read the Node version of the Dockerfile
+        id: node
+        run: |
+          version=$(sed -n 's/^FROM node:\([0-9.]*\)-slim AS node$/\1/p' Dockerfile)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v7
         with:
-          node-version: "26.12.1"
+          node-version: ${{ steps.node.outputs.version }}
           cache: npm
           cache-dependency-path: web/package-lock.json
 
