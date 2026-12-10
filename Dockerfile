@@ -1,7 +1,7 @@
 # Node of the project: it builds the third-party files of the web frontend and checks the frontend modules in the QA
 # image, and the workflows read their Node version from this line. Debian-based, as the QA image copies its binary into
 # the Debian-based Python image.
-FROM node:26.12.1-slim AS node
+FROM node:26.13.1-slim AS node
 
 # Third-party files of the web frontend, installed from the npm lockfile and copied into web/vendor
 FROM node AS vendor
